@@ -4,11 +4,15 @@ Supporting material for the extended abstract [*Joint Weight-Space Programming (
 (romanised Hinglish dental dictation) and produces a browser ASR model whose 4-bit packed encoder is about half the
 size of the deployed INT8 one.
 
-- **Listening page (live):** <https://ishfaqkhawaja.github.io/jwsp-asr-samples/> (all clips: <https://ishfaqkhawaja.github.io/jwsp-asr-samples/all.html>)
+- **Listening page (live):** <https://ishfaqkhawaja.github.io/jwsp-asr-samples/> (all clips: <https://ishfaqkhawaja.github.io/jwsp-asr-samples/all.html>, interactive viewer: <https://ishfaqkhawaja.github.io/jwsp-asr-samples/viewer.html>)
 - **Listen:** [`index.html`](index.html) has 35 chosen validation clips with an audio player, the reference,
   and each model's transcript with its word errors marked. [`all.html`](all.html) has all 293 validation clips.
   Enable GitHub Pages for this repo (Settings → Pages → deploy from branch, `/` root) to open them in a browser;
   `SAMPLES.md` is the same selection as plain text.
+- **Send examples:** [`viewer.html`](viewer.html) filters, sorts and searches all 293 clips. Tick *pick* on
+  the clips you want, then *download offline page* (one HTML file with the audio embedded, a few hundred KB per clip,
+  plays without internet) or *copy link to picks* (a link that opens the viewer on exactly those clips). The same
+  file works when opened from disk: it then loads the audio and transcripts from the published site.
 - **Audio:** `audio/val_real/` and `audio/val_dental/`, 16 kHz mono FLAC. The build checked that each file decodes to
   the same PCM samples as the source wav.
 - **Transcripts:** `transcripts/validation_all.csv` (one row per clip: reference, every model's output, error counts),

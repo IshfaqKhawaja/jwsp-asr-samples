@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JWSP paper: validation audio and transcripts</title>
+<!--
+  Interactive viewer for the jwsp-asr-samples repo.
+  Data: transcripts/validation_all.csv, transcripts/summary.json and audio/*.flac.
+  Hosted in the repo (GitHub Pages) it reads them from its own folder. Opened from disk
+  (file://) or anywhere else it reads them from the published repo (DEFAULT_BASE below),
+  or from ?base=<url-with-trailing-slash>.
+  Features: filter/sort/search all validation clips, word errors marked against the
+  reference, pick clips, copy a link to the picks, and download a single offline HTML
+  file with the picked clips' audio embedded (to attach to an email).
+  No external libraries; the word alignment is the same as build_samples_repo.py's align().
+-->
+<style>
+:root{--bd:#e2e2e6;--mut:#666;--acc:#2456c9;--bad:#ffd7d5;--badtx:#b00}
+*{box-sizing:border-box}
+body{font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:1100px;margin:1.5em auto;padding:0 1em;color:#1d1d1f}
+h1{font-size:1.45em;margin:.2em 0 .4em}h2{font-size:1.1em;margin:1.4em 0 .4em}
+a{color:var(--acc)}
+table{border-collapse:collapse;margin:.5em 0;font-size:.92em}
+td,th{border:1px solid #ddd;padding:3px 8px;text-align:right}
+th:first-child,td:first-child,td.l,th.l{text-align:left}
+.note{color:#555;font-size:.88em}
+.bar{position:sticky;top:0;background:#fff;z-index:5;border-bottom:1px solid var(--bd);padding:.55em 0;display:flex;flex-wrap:wrap;gap:.5em .9em;align-items:center}
+.bar label{font-size:.88em;color:#333}
+.bar select,.bar input[type=search]{font:inherit;font-size:.9em;padding:2px 4px}
+.bar input[type=search]{width:13em}
+.models label{margin-right:.4em}
+button{font:inherit;font-size:.88em;padding:3px 10px;border:1px solid #bbb;border-radius:6px;background:#f7f7f9;cursor:pointer}
+button.pri{background:var(--acc);color:#fff;border-color:var(--acc)}
+button:disabled{opacity:.5;cursor:default}
+.count{font-size:.88em;color:var(--mut)}
+.clip{border:1px solid var(--bd);border-radius:8px;padding:.6em .9em;margin:.8em 0}
+.clip.picked{border-color:var(--acc);box-shadow:0 0 0 1px var(--acc) inset}
+.head{display:flex;flex-wrap:wrap;gap:.3em .7em;align-items:center}
+.meta{color:var(--mut);font-size:.85em}
+.tag{background:#eef;border-radius:4px;padding:1px 6px;font-size:.78em}
+.tag.w{background:#fde8e6}.tag.b{background:#e3f4e6}
+.pick{margin-left:auto;font-size:.85em}
+.row{display:grid;grid-template-columns:7em 1fr 5.5em;gap:.6em;padding:2px 0}
+.lab{font-weight:600}.n{text-align:right;color:var(--mut);font-size:.85em}
+.S{background:var(--bad)}.I{background:var(--bad);text-decoration:underline}.D{color:var(--badtx);text-decoration:line-through;opacity:.75}
+audio{width:100%;max-width:440px;height:34px;margin:.3em 0}
+#status{padding:1em 0;color:var(--mut)}#status.err{color:var(--badtx)}
+.more{text-align:center;margin:1em}
+.toast{position:fixed;bottom:1em;left:50%;transform:translateX(-50%);background:#222;color:#fff;padding:.5em 1em;border-radius:6px;font-size:.9em;opacity:0;transition:opacity .2s;pointer-events:none}
+.toast.on{opacity:.92}
+@media (max-width:640px){.row{grid-template-columns:1fr}.n{text-align:left}}
+</style>
+</head>
+<body>
+<h1>JWSP paper: validation audio and transcripts</h1>
+<div id="intro"></div>
+<div class="bar" id="bar" hidden>
+  <label>Show <select id="set">
+    <option value="paper">paper samples</option>
+    <option value="all">all validation clips</option>
+    <option value="picked">picked clips</option>
+  </select></label>
+  <label>Subset <select id="subset">
+    <option value="">both</option><option value="val_real">val_real</option><option value="val_dental">val_dental</option>
+  </select></label>
+  <label>Sort <select id="sort"></select></label>
+  <label><input type="checkbox" id="differ"> only where models differ</label>
+  <input type="search" id="q" placeholder="search words or clip id">
+  <span class="models" id="models"></span>
+  <span class="count" id="count"></span>
+  <span style="flex-basis:100%;height:0"></span>
+  <button id="pickShown">pick all shown</button>
+  <button id="clearPicks">clear picks</button>
+  <span class="count" id="npicked"></span>
+  <button id="copyLink">copy link to picks</button>
+  <button class="pri" id="download">download offline page for reviewer</button>
+</div>
+<div id="status">Loading transcripts…</div>
+<div id="list"></div>
+<div class="more" id="more" hidden><button id="moreBtn">show more</button></div>
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+const DEFAULT_BASE = "https://ishfaqkhawaja.github.io/jwsp-asr-samples/";
+const PAGE = 40;  // clips rendered per "show more"
+const SUBSET_NOTE = {val_real: "real recordings, speaker never seen in training",
+                     val_dental: "dental YouTube, held-out videos, mostly English"};
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let BASE = "", HOSTED = false, DATA = null, shown = [], rendered = 0;
+const picks = new Set();
+
+// ---- data -------------------------------------------------------------------------------
+function parseCSV(text) {  // RFC 4180: quoted fields, "" escapes, newlines inside quotes
+  const rows = []; let row = [], f = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"') { if (text[i + 1] === '"') { f += '"'; i++; } else q = false; }
+      else f += c;
+    } else if (c === '"') q = true;
+    else if (c === ",") { row.push(f); f = ""; }
+    else if (c === "\n" || c === "\r") {
+      if (c === "\r" && text[i + 1] === "\n") i++;
+      row.push(f); f = ""; rows.push(row); row = [];
+    } else f += c;
+  }
+  if (f !== "" || row.length) { row.push(f); rows.push(row); }
+  return rows.filter(r => r.length > 1 || r[0] !== "");
+}
+
+// Same Levenshtein alignment and tie-breaking as align() in build_samples_repo.py.
+function align(ref, hyp) {
+  const n = ref.length, m = hyp.length, d = [];
+  for (let i = 0; i <= n; i++) { d.push(new Array(m + 1).fill(0)); d[i][0] = i; }
+  for (let j = 0; j <= m; j++) d[0][j] = j;
+  for (let i = 1; i <= n; i++) for (let j = 1; j <= m; j++)
+    d[i][j] = Math.min(d[i-1][j] + 1, d[i][j-1] + 1, d[i-1][j-1] + (ref[i-1] !== hyp[j-1] ? 1 : 0));
+  const ops = []; let i = n, j = m;
+  while (i || j) {
+    if (i && j && d[i][j] === d[i-1][j-1] + (ref[i-1] !== hyp[j-1] ? 1 : 0)) {
+      ops.push([ref[i-1] === hyp[j-1] ? "=" : "S", ref[i-1], hyp[j-1]]); i--; j--;
+    } else if (i && d[i][j] === d[i-1][j] + 1) { ops.push(["D", ref[i-1], null]); i--; }
+    else { ops.push(["I", null, hyp[j-1]]); j--; }
+  }
+  return ops.reverse();
+}
+const words = s => s.split(/\s+/).filter(Boolean);
+
+async function fetchText(url) {
+  const r = await fetch(url, {cache: "no-cache"});
+  if (!r.ok) throw new Error(`${r.status} ${r.statusText} for ${url}`);
+  return r.text();
+}
+
+async function resolveBase() {
+  const p = new URLSearchParams(location.search).get("base");
+  if (p) return p.endsWith("/") ? p : p + "/";
+  if (/^https?:$/.test(location.protocol)) {
+    try { await fetchText("transcripts/summary.json"); HOSTED = true; return ""; } catch (e) { /* fall through */ }
+  }
+  return DEFAULT_BASE;
+}
+
+async function load() {
+  BASE = await resolveBase();
+  const [csv, sum] = await Promise.all([fetchText(BASE + "transcripts/validation_all.csv"),
+                                        fetchText(BASE + "transcripts/summary.json")]);
+  const summary = JSON.parse(sum), rows = parseCSV(csv), head = rows.shift();
+  const col = name => { const k = head.indexOf(name); if (k < 0) throw new Error(`CSV has no column ${name}`); return k; };
+  const models = head.filter(h => h.startsWith("hyp_")).map(h => h.slice(4));
+  const sel = (summary.selection && summary.selection.clips) || {};
+  const clips = rows.map(r => {
+    const ref = r[col("reference")], rw = words(ref), c = {
+      subset: r[col("subset")], clip: r[col("clip")], audio: r[col("audio")], dur: +r[col("duration_s")],
+      ref, nref: rw.length, hyp: {}, ops: {}, err: {}, tags: sel[r[col("clip")]] || []};
+    for (const m of models) {
+      c.hyp[m] = r[col("hyp_" + m)];
+      c.ops[m] = align(rw, words(c.hyp[m]));
+      c.err[m] = c.ops[m].filter(o => o[0] !== "=").length;
+      const saved = +r[col("errors_" + m)];
+      if (saved !== c.err[m]) console.warn(`${c.clip} ${m}: CSV says ${saved} errors, viewer aligned ${c.err[m]}`);
+    }
+    c.differ = new Set(models.map(m => c.hyp[m])).size > 1;
+    return c;
+  });
+  DATA = {summary, models, clips, byId: new Map(clips.map(c => [c.clip, c]))};
+}
+
+// ---- rendering ---------------------------------------------------------------------------
+function tokens(ops) {
+  return ops.map(([op, r, h]) =>
+    op === "=" ? esc(h) :
+    op === "S" ? `<span class="S" title="reference: ${esc(r)}">${esc(h)}</span>` :
+    op === "I" ? `<span class="I" title="inserted">${esc(h)}</span>` :
+                 `<span class="D" title="missing">${esc(r)}</span>`).join(" ");
+}
+const fmt = (x, d = 2) => x == null ? "n/a" : Number(x).toFixed(d);
+const tagCls = t => / worse /.test(t) ? "tag w" : / better /.test(t) ? "tag b" : "tag";
+
+function resultsTable(summary, models) {
+  const g = summary.gates || {}, base = summary.selection && summary.selection.base;
+  const rows = models.filter(m => summary.models[m]).map(m => {
+    const s = summary.models[m], w = s.wer;
+    const gate = m === base ? "reference" : s.passes_gates ? "pass" : "fail";
+    return `<tr><td>${esc(m)}</td><td>${fmt(s.size_mb.encoder_int8)}</td><td>${fmt(s.size_mb.asr_total)}</td>` +
+      `<td>${fmt(w.val_real.wer)}</td><td>${fmt(w.val_dental.wer)}</td><td>${fmt(w.val_combined.wer)}</td>` +
+      `<td class="l">${gate}</td><td class="l">${esc(s.description)}</td></tr>`;
+  }).join("");
+  return `<table><tr><th>model</th><th>encoder MB</th><th>ASR MB</th><th>val_real</th><th>val_dental</th>` +
+    `<th>val_combined</th><th class="l">gates</th><th class="l">what it is</th></tr>${rows}</table>` +
+    `<p class="note">WER in %, recomputed from the transcripts. Gates: val_real ≤ ${esc(g.val_real)}, ` +
+    `val_combined ≤ ${esc(g.val_combined)}. ASR MB = encoder + decoder + joint (browser ONNX bundle). ` +
+    `The fp32 teacher checkpoint is ${fmt(summary.teacher_nemo_mb)} MB. All clips are from the validation splits; ` +
+    `no test clip is included and the test sets have not been scored. Marks: <span class="S">substituted</span> ` +
+    `<span class="I">inserted</span> <span class="D">missing</span>; hover a marked word to see the reference word.</p>`;
+}
+
+function clipHTML(c, models, audioSrc, withPick) {
+  const tags = c.tags.map(t => `<span class="${tagCls(t)}">${esc(t)}</span>`).join("");
+  const rows = [`<div class="row"><span class="lab">reference</span><span>${esc(c.ref)}</span><span class="n">${c.nref} words</span></div>`]
+    .concat(models.map(m => `<div class="row"><span class="lab">${esc(m)}</span><span>${tokens(c.ops[m])}</span>` +
+      `<span class="n">${c.err[m]} err</span></div>`));
+  const pick = withPick ? `<label class="pick"><input type="checkbox" data-pick="${esc(c.clip)}"${picks.has(c.clip) ? " checked" : ""}> pick</label>` : "";
+  return `<div class="clip${withPick && picks.has(c.clip) ? " picked" : ""}" id="c-${esc(c.clip)}"><div class="head">` +
+    `<b>${esc(c.clip)}</b><span class="meta">${esc(c.subset)} · ${c.dur.toFixed(1)} s</span>${tags}${pick}</div>` +
+    `<audio controls preload="none" src="${esc(audioSrc)}"></audio>${rows.join("")}</div>`;
+}
+
+function visibleModels() {
+  return DATA.models.filter(m => { const b = document.querySelector(`[data-model="${CSS.escape(m)}"]`); return !b || b.checked; });
+}
+
+function compute() {
+  const {clips} = DATA, set = $("set").value, sub = $("subset").value, q = $("q").value.trim().toLowerCase();
+  const [kind, a, b] = $("sort").value.split("|");
+  let xs = clips.filter(c =>
+    (set === "all" || (set === "paper" ? c.tags.length : picks.has(c.clip))) &&
+    (!sub || c.subset === sub) && (!$("differ").checked || c.differ) &&
+    (!q || c.clip.toLowerCase().includes(q) || c.ref.toLowerCase().includes(q) ||
+           DATA.models.some(m => c.hyp[m].toLowerCase().includes(q))));
+  const name = (x, y) => (x.subset !== y.subset ? (x.subset === "val_real" ? -1 : 1) : x.clip < y.clip ? -1 : x.clip > y.clip ? 1 : 0);
+  const cmp = {
+    name,
+    delta: (x, y) => (x.err[a] - x.err[b]) - (y.err[a] - y.err[b]) || name(x, y),   // a minus b, ascending
+    rdelta: (x, y) => (y.err[a] - y.err[b]) - (x.err[a] - x.err[b]) || name(x, y),
+    err: (x, y) => y.err[a] / y.nref - x.err[a] / x.nref || name(x, y),
+    dur: (x, y) => x.dur - y.dur || name(x, y),
+  }[kind];
+  return xs.sort(cmp);
+}
+
+function render() {
+  shown = compute(); rendered = 0; $("list").innerHTML = "";
+  $("count").textContent = `${shown.length} clip${shown.length === 1 ? "" : "s"}`;
+  renderMore(); updatePickUI();
+}
+function renderMore() {
+  const ms = visibleModels(), chunk = shown.slice(rendered, rendered + PAGE);
+  $("list").insertAdjacentHTML("beforeend", chunk.map(c => clipHTML(c, ms, BASE + c.audio, true)).join(""));
+  rendered += chunk.length;
+  $("more").hidden = rendered >= shown.length;
+  $("moreBtn").textContent = `show more (${shown.length - rendered} left)`;
+}
+
+// ---- picks, link, offline export ---------------------------------------------------------
+function readHash() {
+  const m = location.hash.match(/(?:^#|&)clips=([^&]*)/);
+  if (!m) return false;
+  decodeURIComponent(m[1]).split(",").filter(Boolean).forEach(k => {
+    const id = DATA.byId.has(k) ? k : DATA.byId.has(k + ".wav") ? k + ".wav" : null;
+    if (id) picks.add(id);
+  });
+  return picks.size > 0;
+}
+function savePicks() { try { localStorage.setItem("jwsp-picks", JSON.stringify([...picks])); } catch (e) {} }
+function loadPicks() { try { JSON.parse(localStorage.getItem("jwsp-picks") || "[]").forEach(k => DATA.byId.has(k) && picks.add(k)); } catch (e) {} }
+function updatePickUI() {
+  $("npicked").textContent = `${picks.size} picked`;
+  $("copyLink").disabled = !picks.size;
+  $("download").textContent = picks.size ? `download offline page (${picks.size} picked clips)` :
+                                           `download offline page (${shown.length} shown clips)`;
+  $("download").disabled = !picks.size && !shown.length;
+}
+function toast(msg) { const t = $("toast"); t.textContent = msg; t.classList.add("on"); setTimeout(() => t.classList.remove("on"), 2600); }
+
+function pickLink() {
+  const page = HOSTED ? location.origin + location.pathname : BASE + "viewer.html";
+  const ids = [...picks].map(k => k.replace(/\.wav$/, "")).sort();
+  return `${page}#clips=${ids.map(encodeURIComponent).join(",")}`;
+}
+
+function b64(buf) {
+  const bytes = new Uint8Array(buf); let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+async function exportOffline() {
+  const list = picks.size ? DATA.clips.filter(c => picks.has(c.clip)) : shown.slice();
+  if (!list.length) return;
+  if (list.length > 60 && !confirm(`Embed audio for ${list.length} clips? The file will be about ${Math.round(list.length * 0.18)} MB.`)) return;
+  const btn = $("download"); btn.disabled = true;
+  try {
+    const ms = visibleModels(), parts = [];
+    let done = 0;
+    for (const sub of ["val_real", "val_dental"]) {
+      const xs = list.filter(c => c.subset === sub);
+      if (!xs.length) continue;
+      parts.push(`<h2>${sub} (${esc(SUBSET_NOTE[sub] || "")}): ${xs.length} clip${xs.length === 1 ? "" : "s"}</h2>`);
+      for (const c of xs) {
+        btn.textContent = `embedding audio ${++done}/${list.length}…`;
+        const r = await fetch(BASE + c.audio);
+        if (!r.ok) throw new Error(`${r.status} for ${c.audio}`);
+        parts.push(clipHTML(c, ms, "data:audio/flac;base64," + b64(await r.arrayBuffer()), false));
+      }
+    }
+    const site = HOSTED ? location.origin + location.pathname.replace(/[^/]*$/, "") : BASE;
+    const css = document.querySelector("style").textContent;
+    const doc = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
+      `<title>JWSP paper: validation examples</title><style>${css}</style></head><body>` +
+      `<h1>JWSP paper: validation examples</h1>` +
+      `<p class="note">${list.length} validation clips with each model's transcript. The audio is embedded, so this file works offline. ` +
+      `All validation clips, the transcripts as CSV and the paper: <a href="${esc(site)}">${esc(site)}</a>. ` +
+      `Exported ${new Date().toISOString().slice(0, 10)}.</p>` +
+      resultsTable(DATA.summary, ms) + parts.join("") + `</body></html>\n`;
+    const url = URL.createObjectURL(new Blob([doc], {type: "text/html"}));
+    const a = Object.assign(document.createElement("a"), {href: url, download: `jwsp_validation_examples_${list.length}.html`});
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    toast(`Saved ${a.download} (${(doc.length / 1e6).toFixed(1)} MB)`);
+  } catch (e) {
+    alert("Could not build the offline page: " + e.message);
+  } finally { btn.disabled = false; updatePickUI(); }
+}
+
+// ---- wiring --------------------------------------------------------------------------------
+function setup() {
+  const {summary, models} = DATA, sel = summary.selection || {};
+  const focus = models.includes(sel.focus) ? sel.focus : models[1] || models[0];
+  const base = models.includes(sel.base) ? sel.base : models[0];
+  const site = HOSTED ? "" : BASE;
+  $("intro").innerHTML =
+    `<p class="note">Audio and transcripts for the extended abstract <a href="${esc(site)}paper/jwsp_q4_abstract.pdf"><i>Joint Weight-Space ` +
+    `Programming (JWSP): Two-Agent Design of a Byte-Budgeted Compression Procedure</i></a>. Transcripts are the browser ONNX ` +
+    `models' greedy outputs after the dataset's spelling normalisation. Data: <a href="${esc(site)}transcripts/validation_all.csv">CSV</a>, ` +
+    `<a href="${esc(site)}transcripts/summary.json">summary.json</a>${HOSTED ? "" : `, loaded from <a href="${esc(BASE)}">${esc(BASE)}</a>`}.</p>` +
+    resultsTable(summary, models) +
+    `<p class="note"><b>Paper samples</b> follow a fixed rule: per subset ${esc(sel.random_per_subset)} random clips (seed ${esc(sel.seed)}) ` +
+    `plus up to ${esc(sel.extreme_per_subset)} where ${esc(focus)} makes the most extra errors relative to ${esc(base)} and up to ` +
+    `${esc(sel.extreme_per_subset)} where it makes the most fewer errors. To send examples: tick <b>pick</b> on the clips you want, ` +
+    `then <b>download offline page</b> (one HTML file with the audio inside, to attach) or <b>copy link to picks</b>.</p>`;
+  $("sort").innerHTML = [
+    ["name", "subset, clip id"],
+    [`rdelta|${focus}|${base}`, `${focus} worst vs ${base} first`],
+    [`delta|${focus}|${base}`, `${focus} best vs ${base} first`],
+    [`err|${focus}`, `${focus} clip WER, highest first`],
+    ["dur", "shortest first"],
+  ].map(([v, t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join("");
+  $("models").innerHTML = models.map(m => `<label><input type="checkbox" data-model="${esc(m)}" checked> ${esc(m)}</label>`).join("");
+
+  // A shared link (#clips=...) shows exactly its clips; otherwise restore this browser's own picks.
+  if (readHash()) $("set").value = "picked"; else loadPicks();
+  for (const id of ["set", "subset", "sort", "differ"]) $(id).addEventListener("change", render);
+  $("models").addEventListener("change", render);
+  let t; $("q").addEventListener("input", () => { clearTimeout(t); t = setTimeout(render, 150); });
+  $("moreBtn").addEventListener("click", renderMore);
+  $("list").addEventListener("change", e => {
+    const k = e.target.dataset && e.target.dataset.pick; if (!k) return;
+    e.target.checked ? picks.add(k) : picks.delete(k);
+    e.target.closest(".clip").classList.toggle("picked", e.target.checked);
+    savePicks(); updatePickUI();
+  });
+  $("list").addEventListener("play", e => {  // one clip plays at a time
+    document.querySelectorAll("audio").forEach(a => { if (a !== e.target) a.pause(); });
+  }, true);
+  $("pickShown").addEventListener("click", () => { shown.forEach(c => picks.add(c.clip)); savePicks(); render(); });
+  $("clearPicks").addEventListener("click", () => { picks.clear(); savePicks(); render(); });
+  $("copyLink").addEventListener("click", async () => {
+    const link = pickLink();
+    try { await navigator.clipboard.writeText(link); toast("Link copied"); } catch (e) { prompt("Copy this link:", link); }
+  });
+  $("download").addEventListener("click", exportOffline);
+  window.addEventListener("hashchange", () => { picks.clear(); if (readHash()) { $("set").value = "picked"; savePicks(); } render(); });
+  $("bar").hidden = false; $("status").remove();
+  render();
+}
+
+load().then(setup).catch(e => {
+  $("status").className = "err";
+  $("status").textContent = `Could not load the transcripts (${e.message}). If you opened this file from disk, check the internet ` +
+    `connection; it reads the data from ${DEFAULT_BASE}.`;
+});
+</script>
+</body>
+</html>
