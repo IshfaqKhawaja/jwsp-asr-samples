@@ -1,0 +1,288 @@
+{
+ "models": {
+  "v5-v2": {
+   "description": "deployed reference, the teacher exported to INT8 (no compression edits)",
+   "wer": {
+    "val_real": {
+     "wer": 6.83,
+     "errors": 203,
+     "words": 2972,
+     "clips": 215,
+     "exact_clips": 102
+    },
+    "val_dental": {
+     "wer": 22.34,
+     "errors": 582,
+     "words": 2605,
+     "clips": 78,
+     "exact_clips": 6
+    },
+    "val_combined": {
+     "wer": 14.08,
+     "errors": 785,
+     "words": 5577,
+     "clips": 293,
+     "exact_clips": 108
+    }
+   },
+   "size_mb": {
+    "encoder_int8": 127.89,
+    "decoder": 15.75,
+    "joint": 7.22,
+    "asr_total": 150.87
+   },
+   "delta_vs_v5v2_ci95": {},
+   "passes_gates": true
+  },
+  "q4all": {
+   "description": "JWSP quant-only configuration, all 188 encoder weight tensors GPTQ 4-bit, packed storage (the paper's model)",
+   "wer": {
+    "val_real": {
+     "wer": 7.13,
+     "errors": 212,
+     "words": 2972,
+     "clips": 215,
+     "exact_clips": 101
+    },
+    "val_dental": {
+     "wer": 23.3,
+     "errors": 607,
+     "words": 2605,
+     "clips": 78,
+     "exact_clips": 5
+    },
+    "val_combined": {
+     "wer": 14.69,
+     "errors": 819,
+     "words": 5577,
+     "clips": 293,
+     "exact_clips": 106
+    }
+   },
+   "size_mb": {
+    "encoder_int8": 61.62,
+    "decoder": 15.75,
+    "joint": 7.22,
+    "asr_total": 84.6
+   },
+   "delta_vs_v5v2_ci95": {
+    "val_real": [
+     -0.13149243918474696,
+     0.7296849087893857
+    ],
+    "val_combined": [
+     0.1391062423926286,
+     1.052437223042837
+    ]
+   },
+   "passes_gates": true
+  },
+  "q4nopw": {
+   "description": "as q4all, pointwise convs left at INT8",
+   "wer": {
+    "val_real": {
+     "wer": 7.23,
+     "errors": 215,
+     "words": 2972,
+     "clips": 215,
+     "exact_clips": 101
+    },
+    "val_dental": {
+     "wer": 23.15,
+     "errors": 603,
+     "words": 2605,
+     "clips": 78,
+     "exact_clips": 6
+    },
+    "val_combined": {
+     "wer": 14.67,
+     "errors": 818,
+     "words": 5577,
+     "clips": 293,
+     "exact_clips": 107
+    }
+   },
+   "size_mb": {
+    "encoder_int8": 68.29,
+    "decoder": 15.75,
+    "joint": 7.22,
+    "asr_total": 91.27
+   },
+   "delta_vs_v5v2_ci95": {
+    "val_real": [
+     -0.03453038674033149,
+     0.861212321960914
+    ],
+    "val_combined": [
+     0.08798169980644133,
+     1.0899653979238746
+    ]
+   },
+   "passes_gates": true
+  },
+  "j60f": {
+   "description": "JWSP width pruning to 60 MB + refit + fine-tuning (misses the WER gates)",
+   "wer": {
+    "val_real": {
+     "wer": 8.85,
+     "errors": 263,
+     "words": 2972,
+     "clips": 215,
+     "exact_clips": 88
+    },
+    "val_dental": {
+     "wer": 30.67,
+     "errors": 799,
+     "words": 2605,
+     "clips": 78,
+     "exact_clips": 4
+    },
+    "val_combined": {
+     "wer": 19.04,
+     "errors": 1062,
+     "words": 5577,
+     "clips": 293,
+     "exact_clips": 92
+    }
+   },
+   "size_mb": {
+    "encoder_int8": 59.82,
+    "decoder": 15.75,
+    "joint": 7.22,
+    "asr_total": 82.8
+   },
+   "delta_vs_v5v2_ci95": {
+    "val_real": [
+     1.2487676634899767,
+     2.8102305020524163
+    ],
+    "val_combined": [
+     3.915111598975484,
+     6.017543859649123
+    ]
+   },
+   "passes_gates": false
+  }
+ },
+ "gates": {
+  "val_real": 7.33,
+  "val_combined": 15.08
+ },
+ "n_clips": 293,
+ "teacher_nemo_mb": 486.32,
+ "selection": {
+  "seed": "2026",
+  "random_per_subset": 10,
+  "extreme_per_subset": 4,
+  "focus": "q4all",
+  "base": "v5-v2",
+  "clips": {
+   "N2zKs8M0Cc4_00005.wav": [
+    "q4all worse than v5-v2"
+   ],
+   "N2zKs8M0Cc4_00006.wav": [
+    "random"
+   ],
+   "N2zKs8M0Cc4_00010.wav": [
+    "random"
+   ],
+   "N2zKs8M0Cc4_00013.wav": [
+    "q4all worse than v5-v2"
+   ],
+   "N2zKs8M0Cc4_00020.wav": [
+    "random"
+   ],
+   "N2zKs8M0Cc4_00021.wav": [
+    "random"
+   ],
+   "N2zKs8M0Cc4_00027.wav": [
+    "q4all better than v5-v2"
+   ],
+   "N2zKs8M0Cc4_00030.wav": [
+    "random"
+   ],
+   "N2zKs8M0Cc4_00035.wav": [
+    "q4all better than v5-v2"
+   ],
+   "N2zKs8M0Cc4_00040.wav": [
+    "random"
+   ],
+   "N2zKs8M0Cc4_00045.wav": [
+    "random"
+   ],
+   "N2zKs8M0Cc4_00050.wav": [
+    "random"
+   ],
+   "N2zKs8M0Cc4_00055.wav": [
+    "q4all better than v5-v2"
+   ],
+   "N2zKs8M0Cc4_00056.wav": [
+    "q4all better than v5-v2"
+   ],
+   "N2zKs8M0Cc4_00060.wav": [
+    "q4all worse than v5-v2"
+   ],
+   "N2zKs8M0Cc4_00064.wav": [
+    "random"
+   ],
+   "N2zKs8M0Cc4_00076.wav": [
+    "random",
+    "q4all worse than v5-v2"
+   ],
+   "amalgam_tattoo_pigmentation_04_03.wav": [
+    "q4all better than v5-v2"
+   ],
+   "amalgam_tattoo_pigmentation_04_06.wav": [
+    "random"
+   ],
+   "amalgam_tattoo_pigmentation_04_09.wav": [
+    "q4all better than v5-v2"
+   ],
+   "amalgam_tattoo_pigmentation_04_14.wav": [
+    "q4all better than v5-v2"
+   ],
+   "bridge_implant_decision_05_07.wav": [
+    "q4all worse than v5-v2"
+   ],
+   "bridge_implant_decision_05_09.wav": [
+    "q4all worse than v5-v2"
+   ],
+   "bridge_implant_decision_05_13.wav": [
+    "q4all worse than v5-v2"
+   ],
+   "gingival_overgrowth_medication_05_06.wav": [
+    "random"
+   ],
+   "interdental_cleaning_aids_02_07.wav": [
+    "random"
+   ],
+   "interim_flipper_denture_05_02.wav": [
+    "random"
+   ],
+   "interim_flipper_denture_05_09.wav": [
+    "random"
+   ],
+   "interim_flipper_denture_05_11.wav": [
+    "q4all better than v5-v2"
+   ],
+   "orthodontic_mini_screw_anchorage_01_02.wav": [
+    "random"
+   ],
+   "orthodontic_mini_screw_anchorage_01_09.wav": [
+    "random"
+   ],
+   "orthodontic_mini_screw_anchorage_01_14.wav": [
+    "q4all worse than v5-v2"
+   ],
+   "special_needs_dental_care_01_02.wav": [
+    "random"
+   ],
+   "special_needs_dental_care_01_05.wav": [
+    "random"
+   ],
+   "tooth_root_resorption_06_13.wav": [
+    "random"
+   ]
+  }
+ }
+}

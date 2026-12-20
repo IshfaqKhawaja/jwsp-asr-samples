@@ -1,0 +1,287 @@
+% Two-page extended abstract: JWSP applied to the 486 MB Hinglish dental RNN-T teacher.
+% Every number is taken from distill/ALGO_JOINT.md, distill/q4/RESULTS.md, distill/q4/SIZE_TABLE.md,
+% distill/CRITIQUE.md, distill/CRITIQUE_CODEX_R3.md and distill/PHASE0_CODEX.md (2026-12-20).
+% Build: pdflatex -output-directory=/tmp/jwsp_build jwsp_q4_abstract.tex   (run twice)
+\documentclass[10pt,twocolumn]{article}
+\usepackage[a4paper,margin=1.55cm,columnsep=0.55cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage[most]{tcolorbox}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage[hidelinks]{hyperref}
+
+\titleformat{\section}{\normalfont\bfseries\normalsize}{\thesection.}{0.4em}{}
+\titlespacing*{\section}{0pt}{0.55em}{0.25em}
+\setlist{nosep,leftmargin=1.1em}
+\setlength{\parskip}{0.15em}
+\setlength{\abovecaptionskip}{3pt}
+\setlength{\belowcaptionskip}{0pt}
+\setlength{\textfloatsep}{6pt}
+\setlength{\floatsep}{5pt}
+\setlength{\dbltextfloatsep}{6pt}
+
+\definecolor{claude}{HTML}{C15F3C}
+\definecolor{codex}{HTML}{2F6DB5}
+\definecolor{jwsp}{HTML}{2E7D5B}
+\definecolor{muted}{HTML}{6B6B6B}
+\definecolor{pass}{HTML}{2E7D5B}
+\definecolor{fail}{HTML}{B3261E}
+
+\newcommand{\cl}[1]{\par\noindent\textcolor{claude}{\textbf{Claude:}}~#1}
+\newcommand{\cx}[1]{\par\noindent\textcolor{codex}{\textbf{Codex:}}~#1}
+% Public samples: listening page (GitHub Pages of github.com/IshfaqKhawaja/jwsp-asr-samples).
+\newcommand{\samplesurl}{\url{https://ishfaqkhawaja.github.io/jwsp-asr-samples/}}
+\newcommand{\src}[1]{\hfill{\scriptsize\textcolor{muted}{[#1]}}}
+
+\title{\vspace{-1.4em}\Large\bfseries Joint Weight-Space Programming (JWSP):\\
+\large Two-Agent Design of a Byte-Budgeted Compression Procedure, Taking a 486\,MB\\
+Hinglish Dental RNN-T to an 84.6\,MB Browser ASR Model with a 4-bit Packed Encoder}
+\author{\normalsize [Authors] \quad\textcolor{muted}{\small Extended abstract, December 2026. Validation-only results; test sets not yet run.}}
+\date{\vspace{-2.2em}}
+
+\begin{document}
+\maketitle
+
+\begin{tcolorbox}[colback=jwsp!5,colframe=jwsp!70!black,boxrule=0.5pt,left=4pt,right=4pt,top=2pt,bottom=2pt,arc=1pt]
+\small\textbf{Abstract.}
+We present \emph{Joint Weight-Space Programming} (JWSP), a written, runnable procedure that takes a
+teacher's weights, training audio and an encoder byte budget, and outputs a smaller student by
+\emph{editing the teacher's weights} rather than training a new model. Its core was designed jointly by two
+coding agents (Claude and Codex) in a recorded discussion. Each component was kept only if the other agent
+agreed it was justified, in most cases by a measurement agreed before it was run: a real-export size model, a
+WER-sensitivity allocator, a closed-form ridge refit, distillation fine-tuning and positions computed in the graph.
+A storage-precision edit was added later by one agent, under the WASM-proof condition the two had set for low-bit weights. The teacher is a 17-block IndicConformer RNN-T
+for Hinglish dental dictation (486.3\,MB fp32 \texttt{.nemo}). Pruning to 60\,MB missed the WER gates
+(+2.02 val\_real). The operating point that holds them is the configuration JWSP's allocator selects in
+\emph{quantization-only} mode: GPTQ 4-bit levels on all 188 encoder MatMul weights, stored two per byte and unpacked to INT8 at load. The browser
+encoder goes from 127.9\,MB (INT8) to \textbf{61.6\,MB}, and the deployable ASR model from 486.3\,MB to
+\textbf{84.6\,MB} ($5.7\times$). Validation WER is 7.13\,/\,14.69 against gates of 7.33\,/\,15.08, the packed graph
+is bit-exact against INT8, and WASM speed (provisional) and load memory stay within 1\% and 1.04$\times$ of the deployed INT8 model.
+\end{tcolorbox}
+
+\section{Problem and setting}
+The teacher is \texttt{indicconformer\_hinglish\_dental\_v5}: 17 Conformer blocks, $d{=}512$, 115.1\,M encoder
+parameters, an RNN-T decoder and a joint network. It ships in the browser (ONNX Runtime Web, WASM) as v5-v2: a
+127.9\,MB INT8 MatMul-only encoder plus a 15.8\,MB decoder and a 7.2\,MB joint. The task is to cut the encoder
+under a byte budget while keeping both validation gates (val\_real $\le$ 7.33 and val\_combined $\le$ 15.08, i.e.\
+v5-v2 + 0.5 and + 1.0 points) and not losing WASM speed. Decoder and joint are left unchanged. The training data
+is split by recording group (9{,}214 fit / 1{,}541 held-out clips). Validation is capped at five locked
+versions, and the test sets are run only after a candidate is confirmed.
+
+\section{JWSP: the procedure}
+JWSP treats compression as a program over \emph{edits} to the teacher's weights, chosen under a byte budget $B$
+(Fig.~\ref{fig:pipeline}).
+\begin{itemize}
+\item \textbf{Signals} (teacher, training audio only). S2: per-branch WER sensitivity $s_b$, the greedy-RNNT WER
+  against the teacher's own transcripts when branch $b$ is zeroed. S3: channel scores
+  $\mathbb{E}[h_j^2]\,\lVert W_{\text{next}}[:,j]\rVert^2$. S4: cached ridge error curves $e_b(w)$ for each width.
+  $e_4$: per-branch 4-bit output error.
+\item \textbf{Size model} S5, fitted on real exports: fixed cost 23{,}083{,}829\,B, 1{,}033\,B per FFN
+  channel, 1{,}594\,B per GLU channel, and $\approx$510\,B of unpack nodes per 4-bit weight.
+\item \textbf{Allocator.} $\min \sum_b s_b\, \Delta e_b(w_b, p_b)$ s.t.\ $\text{bytes}(w,p) \le B$, greedy on marginal
+  weighted error per byte over width $w_b$ and storage precision $p_b \in \{8,4\}$, with per-kind floors and a
+  veto (a branch with $s_b > 3\times$ its kind's median keeps full width).
+\item \textbf{Edits.} Width: copy the top channels, ridge-refit each branch's last map to the teacher's
+  residual stream given the student's own input, then distillation fine-tuning
+  ($0.7\,\text{RNNT}+0.3\,\text{CTC}+\text{relMSE}$ on features) with the last step kept.
+  Precision: GPTQ (act-order, per-output-channel symmetric $k\in[-7,7]$, clip search), calibrated block by block
+  on the outputs of the already quantized blocks.
+\item \textbf{Storage-only 4-bit.} The unchanged v5-v2 exporter writes INT8. \texttt{pack4} recovers $k$
+  exactly, stores two levels per byte and adds a uint8 unpack subgraph that ORT constant-folds at session
+  creation. Run-time compute stays INT8 MatMulInteger.
+\end{itemize}
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  font=\scriptsize, >=Stealth, node distance=4mm and 5mm,
+  box/.style={draw, rounded corners=2pt, align=center, inner sep=3pt, fill=white, minimum height=9mm},
+  sig/.style={box, fill=codex!8, text width=26mm},
+  alloc/.style={box, fill=jwsp!12, draw=jwsp!80!black, text width=30mm, minimum height=16mm},
+  edit/.style={box, text width=24mm},
+  taken/.style={draw=jwsp!80!black, very thick},
+  dead/.style={draw=muted, dashed, text=muted},
+  gate/.style={box, fill=claude!8, text width=27mm}]
+\node[box, fill=gray!10, text width=21mm] (teacher) {\textbf{Teacher} $\theta_T$\\IndicConformer RNN-T\\486.3\,MB fp32 \texttt{.nemo}\\115.1\,M enc.\ params};
+\node[sig, right=of teacher, yshift=9mm] (s2) {S2 WER sensitivity $s_b$\\S3 channel scores};
+\node[sig, below=2mm of s2] (s4) {S4 ridge curves $e_b(w)$\\$e_4$ 4-bit error curves};
+\node[sig, below=2mm of s4] (s5) {S5 real-export size model\\fixed 23.08\,MB + per-unit B};
+\node[alloc, right=of s4] (alloc) {\textbf{JWSP allocator}\\per branch: width $w_b$\\$\times$ precision $p_b\in\{8,4\}$\\budget $B$, floors, veto};
+\node[edit, right=11mm of alloc, yshift=10mm, dead] (prune) {\textbf{Width edit}\\top-$k$ channels $\to$\\ridge refit $\to$\\distill FT (15 ep)};
+\node[edit, right=11mm of alloc, yshift=-10mm, taken, fill=jwsp!6] (gptq) {\textbf{Precision edit}\\GPTQ 4-bit, error\\compensation, 512\\calib.\ clips};
+\node[box, right=7mm of gptq, text width=21mm, taken, fill=jwsp!6] (pack) {\textbf{Export + pack4}\\v5-v2 INT8 recipe\\2 levels / byte\\unpack folded at load};
+\node[gate, above=4mm of pack] (gates) {\textbf{Gates} (locked)\\val\_real $\le$ 7.33\\val\_combined $\le$ 15.08\\WASM speed, memory};
+\draw[->] (teacher.east) -- ++(2mm,0) |- (s2.west);
+\draw[->] (teacher.east) -- ++(2mm,0) |- (s4.west);
+\draw[->] (teacher.east) -- ++(2mm,0) |- (s5.west);
+\draw[->] (s2.east) -- (alloc.west |- s2.east) ;
+\draw[->] (s4.east) -- (alloc.west);
+\draw[->] (s5.east) -- (alloc.west |- s5.east);
+\draw[->, dashed, muted] (alloc.east) -- ++(4mm,0) |- (prune.west);
+\draw[->, jwsp!80!black, very thick] (alloc.east) -- ++(4mm,0) |- (gptq.west);
+\draw[->, dashed, muted] (prune.south) -- (gptq.north) node[midway,right,align=left,text=muted]{hybrid\\(h80/h60)};
+\draw[->, jwsp!80!black, very thick] (gptq) -- (pack);
+\draw[->, dashed, muted] (prune.east) -- (gates.west);
+\draw[->, jwsp!80!black, very thick] (pack) -- (gates);
+\node[below=1mm of pack, align=center, text=jwsp!70!black] (out) {\textbf{q4all}: encoder 61.6\,MB, ASR 84.6\,MB};
+\node[below=1mm of prune.north east, anchor=south east, yshift=1.5mm, text=muted, font=\tiny] {j60f / j80 / j100};
+\node[below=1mm of alloc, text width=34mm, align=center, text=jwsp!70!black, font=\tiny]
+  {\texttt{--quant-only}, $B{=}61.7$\,MB: all 86 branches\\(188 weights) at $p{=}4$, widths = teacher};
+\end{tikzpicture}
+\caption{JWSP pipeline. Signals are measured on the teacher with training audio only. The allocator spends the byte
+budget over two edit types: width (prune, refit, fine-tune) and storage precision (GPTQ 4-bit, packed). The bold path
+is the one that held the WER gates: the quantization-only configuration. Dashed: pruning-only runs (j60f failed the gates;
+j80/j100 to be rerun) and the pre-registered hybrids h80/h60.}
+\label{fig:pipeline}
+\end{figure*}
+
+\section{How the two agents designed it}
+Both agents inspected the teacher independently (\texttt{INSPECTION\_*.md}), proposed separate algorithms, critiqued
+each other's (\texttt{CRITIQUE*.md}), and settled every disagreement with a training-data experiment agreed in
+advance. The exchange below is condensed from those files; the source of each line is in brackets.
+
+\begin{tcolorbox}[colback=gray!3,colframe=gray!45,boxrule=0.4pt,left=3pt,right=3pt,top=2pt,bottom=2pt,arc=1pt,fontupper=\scriptsize]
+\cl{Try int4: 1.9$\times$ more weights per byte.}\src{CRITIQUE.md}
+\cx{MatMulNBits loads in ORT-web 1.26. That establishes operator compatibility and budget feasibility only; INT4 is
+allowed only if it is no slower than v5-v2 in an idle same-session benchmark.}\src{PHASE0\_CODEX}
+\cl{Solo rerun, 6\,s: int4 117.3\,/\,61.0 ms per audio-s vs v5-v2 120.8--122.2\,/\,62.7--63.6, but slower at 1\,s
+(189 vs 147--157); \texttt{accuracy\_level=4} no better.}\src{ALGO\_JOINT \S4.2}
+\cx{Claude and I agree to drop INT4. Use MatMul-only INT8 and compare structural edits within that format.}\src{PHASE0\_CODEX}
+\cx{Zero-branch sensitivity is not marginal-pruning evidence. Require a same-budget uniform control.}\src{CRITIQUE\_CODEX\_R3 \S2}
+\cl{Measured: relMSE allocation loses (24.38 vs 20.53), so your objection holds. WER-vs-teacher sensitivity wins:
+12.75 vs 15.65 for the equal-byte uniform control.}\src{ALGO\_JOINT \S4.3}
+\cx{A validation-based stop rule can declare a false ceiling. Use a fixed, precommitted run plan.}\src{CRITIQUE\_CODEX\_R3 \S1}
+\cl{Agreed: budgets 55 and 60\,MB precommitted; validation only chooses between finished candidates.}\src{CRITIQUE.md}
+\par\noindent\rule{\linewidth}{0.3pt}
+\textcolor{muted}{\emph{After the budget was raised to 80--100\,MB (Codex not in this run):}}
+\cl{Codex's \S4.2 condition was a WASM proof. The new edit is storage-only: pack bit-exact (max $|\Delta|{=}0$),
+6\,s speed within 1\% of v5-v2, load memory 1.04$\times$. Codex has not reviewed this variant.}\src{ALGO\_JOINT \S4.2(d)}
+\end{tcolorbox}
+
+Decisions that came out of the discussion: depth stays at 17 blocks (L17 16.20 vs L13 19.24 and L15 20.39 on the
+held-out proxy at equal bytes), allocation uses WER-vs-teacher sensitivity, \texttt{linear\_pos} has rank 64
+($-$3.28\,MB, no proxy loss), positions are computed in the graph ($-$10.24\,MB, same function), the
+fine-tuning schedule is fixed with the last step kept, and the 4-bit edit is gated on WASM evidence.
+
+\section{Results}
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  xbar stacked, width=0.98\columnwidth, height=3.7cm, bar width=8pt,
+  xmin=0, xmax=560, xlabel={MB (decimal)}, xlabel style={font=\scriptsize, yshift=3pt},
+  ymin=-0.6, ymax=2.6, ytick={0,1,2},
+  yticklabels={{q4all (4-bit)},{v5-v2 (INT8)},{teacher fp32}},
+  ticklabel style={font=\scriptsize},
+  legend style={font=\tiny, at={(0.99,0.03)}, anchor=south east, legend columns=1, draw=none, fill=none},
+  axis lines*=left, xmajorgrids, grid style={gray!20}]
+\addplot[fill=jwsp!70, draw=none] coordinates {(61.62,0) (127.89,1) (0,2)};
+\addplot[fill=codex!45, draw=none] coordinates {(22.98,0) (22.98,1) (0,2)};
+\addplot[fill=gray!45, draw=none] coordinates {(0,0) (0,1) (486.32,2)};
+\legend{encoder, decoder + joint, whole \texttt{.nemo}}
+\node[font=\tiny, anchor=west] at (axis cs:486.32,2) {\,486.3};
+\node[font=\tiny, anchor=west] at (axis cs:150.87,1) {\,150.9 (enc.\ 127.9)};
+\node[font=\tiny, anchor=west] at (axis cs:84.60,0) {\,\textbf{84.6} (enc.\ 61.6; 5.7$\times$ smaller)};
+\end{axis}
+\end{tikzpicture}
+\caption{Model size at each step. The \texttt{.nemo} is a whole-model training archive and the other two are
+browser inference graphs. Encoder: 127.9 $\to$ 61.6\,MB ($-$52\%). Decoder and joint are byte-identical in both bundles.}
+\label{fig:size}
+\end{figure}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=0.98\columnwidth, height=4.0cm, xmin=50, xmax=135, ymin=5, ymax=26,
+  xlabel={browser encoder MB}, ylabel={validation WER (\%)},
+  label style={font=\scriptsize}, ticklabel style={font=\scriptsize},
+  legend style={font=\tiny, at={(0.70,0.98)}, anchor=north, legend columns=1, draw=none, fill=white, fill opacity=0.85, text opacity=1},
+  axis lines*=left, grid=major, grid style={gray!18}]
+\addplot[only marks, mark=*, mark size=1.8pt, codex] coordinates {(127.89,6.83) (61.62,7.13) (68.29,7.23) (59.82,8.85) (54.81,10.09)};
+\addplot[only marks, mark=square*, mark size=1.7pt, claude] coordinates {(127.89,14.08) (61.62,14.69) (68.29,14.67) (59.82,19.04) (54.81,21.53)};
+\addplot[codex, dashed, domain=50:135] {7.33};
+\addplot[claude, dashed, domain=50:135] {15.08};
+\legend{val\_real, val\_combined, gate 7.33, gate 15.08}
+\node[font=\tiny, anchor=east] at (axis cs:126.5,10.4) {v5-v2};
+\draw[gray, thin] (axis cs:126.6,10.4) -- (axis cs:127.89,7.1);
+\node[font=\tiny, anchor=north, text=jwsp!70!black] at (axis cs:61.62,13.0) {\textbf{q4all}};
+\node[font=\tiny, anchor=west] at (axis cs:69.6,10.3) {q4nopw};
+\draw[gray, thin] (axis cs:69.6,10.3) -- (axis cs:68.6,7.6);
+\node[font=\tiny, anchor=west, text=fail] at (axis cs:61.0,19.6) {j60f (prune, 60 MB)};
+\node[font=\tiny, anchor=west, text=fail] at (axis cs:56.0,22.4) {j55};
+\end{axis}
+\end{tikzpicture}
+\caption{Validation WER against encoder size. 4-bit storage at full width (q4all, q4nopw) holds both gates near
+62--68\,MB. Width pruning at 55--60\,MB (j55, j60f) does not.}
+\label{fig:wer}
+\end{figure}
+
+\begin{table}[t]
+\centering\scriptsize\setlength{\tabcolsep}{2.6pt}
+\resizebox{\columnwidth}{!}{\begin{tabular}{@{}lrrrrccc@{}}
+\toprule
+model & enc.\ MB & ASR MB & val\_real & val\_comb. & 1 thr & 4 thr & gates\\
+\midrule
+v5-v2 INT8 & 127.89 & 150.87 & 6.83 & 14.08 & 118.9--119.3 & 62.3--63.5 & ref.\\
+\textbf{q4all} & \textbf{61.62} & \textbf{84.60} & \textbf{7.13} & \textbf{14.69} & 119.0 & 63.8 & \textcolor{pass}{\textbf{pass}}\\
+q4nopw & 68.29 & 91.27 & 7.23 & 14.67 & 119.6 & 63.1 & \textcolor{pass}{pass}\\
+j60f (prune) & 59.82 & 82.80 & 8.85 & 19.04 & 54.6$^\ast$ & 29.4$^\ast$ & \textcolor{fail}{fail}\\
+\bottomrule
+\end{tabular}}
+\caption{Locked validation results. Encoder bytes: v5-v2 127{,}890{,}191; q4all 61{,}623{,}784. WASM: ms per
+audio-second, 6\,s input, ORT-web 1.26, 1 and 4 threads; q4 rows provisional
+(one GPU job running), timed in the same session as the v5-v2 range shown. $^\ast$Idle session, where v5-v2 was 116.7--117.1\,/\,60.4--60.6.
+Peak load memory: v5-v2 624--626\,MiB, q4all 653\,MiB, j60f 384\,MiB.}
+\label{tab:res}
+\end{table}
+
+\textbf{Size.} The encoder drops from 127.9\,MB (INT8) to 61.6\,MB, with 112.2\,M of its 115.1\,M parameters
+(188 tensors) stored at 4 bits. The deployable ASR model goes from 486.3\,MB as an fp32 checkpoint and 150.9\,MB as
+the INT8 v5-v2 bundle to 84.6\,MB (Fig.~\ref{fig:size}). The \texttt{.nemo} of the 4-bit model is the same size as the teacher's,
+so the saving is in the packed browser file only.
+
+\textbf{Accuracy.} q4all scores val\_real 7.13 (+0.30 vs v5-v2, paired-bootstrap 95\% CI [$-$0.13, 0.73]) and val\_combined
+14.69 (+0.61, CI [0.14, 1.05]), within both gates (Table~\ref{tab:res}). By contrast, the best pruning-only JWSP
+student at 60\,MB (j60f) misses the gates by 1.52 and 3.96 points. At this budget, 4-bit storage precision is the edit
+that works; channel width is not (Fig.~\ref{fig:wer}).
+
+\textbf{Deployment.} The packed graph matches the plain INT8 graph bit for bit (max $|\Delta|{=}0$, no unpack nodes
+left after ORT optimization). Transcripts on all 508 validation clips are identical across pack formats. 6\,s WASM speed
+is within 1\% of v5-v2 in the same session, and peak load memory is 653 vs 624--626\,MiB.
+
+\textbf{Component ablations} (55\,MB, 5 epochs; held-out \emph{training} groups only, not validation; proxy200, lower is
+better): all components on 10.82; without channel scores 22.35, full-rank positions 13.37, refit 13.30, allocation
+12.78 (in part 1.06\,MB fewer bytes), feature loss 11.79.
+
+\section{Limitations and status}
+\begin{itemize}
+\item All results are on validation (4 of 5 locked versions used). The test sets have not been run.
+\item q4all needs no pruning, refit or fine-tuning, so its result is GPTQ applied at the configuration JWSP's
+  allocator selects with \texttt{--quant-only} at 61.7\,MB (all 188 weights). Run through that path, it reproduces
+  q4all bit for bit (686/686 tensors, max $|\Delta|{=}0$).
+\item The 4-bit storage edit was added by one agent (Claude) under the condition the two agents agreed in \S4.2.
+  Codex has not reviewed it. The pruning pipeline was designed jointly.
+\item The val\_combined CI excludes zero: q4all is close to v5-v2, not equal to it. The q4 speed figures await an
+  idle re-time.
+\item The pre-registered pruning-only runs at 80/100\,MB and hybrids h80/h60 (width and 4-bit edits mixed) did not
+  finish (GPU out of memory, then a machine restart) and are to be rerun.
+\end{itemize}
+
+\section{Artifacts}
+\textbf{Audio + transcripts}, 293 validation clips, Table~\ref{tab:res} models: \samplesurl.
+\texttt{distill/}: \texttt{ALGO\_JOINT.md} (\S1 procedure, \S3 ablations, \S4 agent
+disagreements, \S5 4-bit edit); code in \texttt{jwsp/} (pruning) and \texttt{q4/} (\texttt{gptq.py}, \texttt{pack4.py},
+\texttt{allocate\_q4.py}); \texttt{PROTOCOL.md}, \texttt{q4/PREREG.md}; all runs incl.\ failures:
+\texttt{TRIALS.csv}; \texttt{q4/SIZE\_TABLE.md}, \texttt{q4/RESULTS.md}.
+\end{document}
